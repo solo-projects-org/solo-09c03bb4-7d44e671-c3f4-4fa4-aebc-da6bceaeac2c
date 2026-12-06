@@ -1,13 +1,10 @@
 import importlib
-import json
-import os
 import sys
-import tempfile
 
 import pytest
 
 sys.path.insert(0, "/workspace")
-from qc import engine, store  # noqa: E402
+from qc import store  # noqa: E402
 
 
 @pytest.fixture()
@@ -23,140 +20,136 @@ def client(tmp_path, monkeypatch):
     store.init_db(db)
     appmod.app.config.update(TESTING=True, SECRET_KEY="test")
     with appmod.app.test_client() as c:
-        yield c, appmod
+        yield c
 
 
-names = ["冲压裂纹", "尺寸超差", "表面划伤", "焊缝气孔"]
-unique_reports = [
-    {"report_no": "R-0711", "order": [3, 1, 2, 0], "counts": [3, 3, 2, 15], "pass_count": 5},
-    {"report_no": "R-0712", "order": [1, 0, 2, 3], "counts": [10, 9, 2, 2], "pass_count": 5},
-]
-ambiguous_reports = [
-    {"report_no": "R-0801", "order": [1, 3, 2, 0], "counts": [0, 5, 1, 2], "pass_count": 2},
-    {"report_no": "R-0802", "order": [2, 1, 0, 3], "counts": [0, 3, 5, 0], "pass_count": 2},
-]
+def seed_via_web(c):
+    """录入样例B：Y 支缺报，X 支全核上。"""
+    assert c.post("/lists", data={
+        "root": "ZG-P2000",
+        "rows": ("ZG-P2000,ZG-P2000-X\nZG-P2000,ZG-P2000-Y\n"
+                 "ZG-P2000-X,ZG-P2000-X1\nZG-P2000-X,ZG-P2000-X2\n"
+                 "ZG-P2000-Y,ZG-P2000-Y1\nZG-P2000-Y,ZG-P2000-Y2"),
+    }).status_code == 302
+    for no, t, p in [("ZG-P2000", 100, 80), ("ZG-P2000-X", 60, 48),
+                     ("ZG-P2000-Y", 40, 32), ("ZG-P2000-X1", 30, 24),
+                     ("ZG-P2000-X2", 30, 24), ("ZG-P2000-Y1", 10, 8)]:
+        r = c.post("/reports", data={"batch_no": no, "total": t, "pass_count": p})
+        assert r.status_code == 302
 
 
-def load(c, appmod, payload):
-    return c.post("/import", data={"payload": json.dumps(payload, ensure_ascii=False)})
+def test_supply_page_partial_reconcile(client):
+    seed_via_web(client)
+    page = client.get("/supply/ZG-P2000").get_data(as_text=True)
+    # X 支细分到最底，Y 支缺报停在拆分前一行
+    for no in ("ZG-P2000-X1", "ZG-P2000-X2", "ZG-P2000-Y"):
+        assert no in page
+    assert "缺报子批：ZG-P2000-Y2" in page
+    assert "拆分核不上" in page
+    # 合计行：恒等于原批两项件数
+    assert "100" in page and "80" in page
 
 
-def test_import_unique_then_csv(client):
-    c, appmod = client
-    r = load(c, appmod, {"name": "A", "type_names": names, "new_order": [1, 3, 2, 0],
-                         "reports": unique_reports})
-    assert r.status_code == 302
-    page = c.get("/batches/1").get_data(as_text=True)
-    assert "可唯一复算" in page
-    # CSV requires the token shown on the page
-    analysis = store.analyze_batch(1)
-    token = appmod.csv_token(analysis)
-    csv_res = c.get(f"/batches/1/csv?token={token}")
-    assert csv_res.status_code == 200
-    text = csv_res.get_data(as_text=True)
-    assert "冲压裂纹,3" in text and "全过件数,5" in text
-    assert csv_res.headers["Content-Disposition"].endswith("batch_1_unified.csv\"")
+def test_csv_download_matches_and_uses_fresh_data(client):
+    seed_via_web(client)
+    body = client.get("/supply/ZG-P2000/csv").get_data(as_text=True)
+    assert "供数批号" in body
+    assert "ZG-P2000-Y,40,32" in body
+    assert "缺报子批：ZG-P2000-Y2" in body
+    assert "合计,100,80" in body
+    # 补录 Y2 后，新下载按新档出数：Y 支继续细分
+    client.post("/reports", data={"batch_no": "ZG-P2000-Y2", "total": 30, "pass_count": 24})
+    body2 = client.get("/supply/ZG-P2000/csv").get_data(as_text=True)
+    assert "ZG-P2000-Y1,10,8" in body2 and "ZG-P2000-Y2,30,24" in body2
+    assert "缺报子批" not in body2
+    # 删掉 Y1，Y 支又核不上
+    client.post("/reports/ZG-P2000-Y1/delete")
+    body3 = client.get("/supply/ZG-P2000/csv").get_data(as_text=True)
+    assert "缺报子批：ZG-P2000-Y1" in body3
 
 
-def test_csv_refused_when_token_missing_or_ambiguous(client):
-    c, appmod = client
-    load(c, appmod, {"name": "A", "type_names": names, "new_order": [1, 3, 2, 0],
-                     "reports": unique_reports})
-    assert c.get("/batches/1/csv").status_code == 409
-
-    load(c, appmod, {"name": "B", "type_names": names, "new_order": [0, 1, 2, 3],
-                     "reports": ambiguous_reports})
-    analysis = store.analyze_batch(2)
-    assert analysis["status"] == "ambiguous"
-    token = appmod.csv_token(analysis)
-    res = c.get(f"/batches/2/csv?token={token}")
-    assert res.status_code == 409
-    page = c.get("/batches/2").get_data(as_text=True)
-    assert "新表 A" in page and "新表 B" in page
-    assert "暂不提供 CSV" in page
+def test_pending_when_root_report_missing(client):
+    client.post("/lists", data={"root": "ZG-P9", "rows": "ZG-P9,ZG-P9-A"})
+    page = client.get("/supply/ZG-P9").get_data(as_text=True)
+    assert "待补" in page
+    assert "尚无现行质检报表" in page
+    body = client.get("/supply/ZG-P9/csv").get_data(as_text=True)
+    assert "待补" in body
 
 
-def test_reorder_changes_verdict(client):
-    c, appmod = client
-    load(c, appmod, {"name": "B", "type_names": names, "new_order": [0, 1, 2, 3],
-                     "reports": ambiguous_reports})
-    assert store.analyze_batch(1)["status"] == "ambiguous"
-    r = c.post("/batches/1/reorder", data={"ord": ["1", "0", "2", "3"]})
-    assert r.status_code == 302
-    assert store.analyze_batch(1)["new_order"] == [1, 0, 2, 3]
+def test_unregistered_root_with_report_supplies_itself(client):
+    client.post("/reports", data={"batch_no": "ZG-SOLO", "total": 7, "pass_count": 5})
+    page = client.get("/supply/ZG-SOLO").get_data(as_text=True)
+    assert "未登记拆箱清单" in page
+    assert "ZG-SOLO" in page and "无下级拆分" in page
 
 
-def test_replacement_rejection_keeps_original(client):
-    c, appmod = client
-    load(c, appmod, {"name": "A", "type_names": names, "new_order": [1, 3, 2, 0],
-                     "reports": unique_reports})
-    before = store.get_batch(1)["reports"]
-    # send an impossible replacement for R-0712
-    bad = {"report_no": "R-0712", "raw_order": "1,0,2,3",
-           "pass_count": "5", "count": ["999", "9", "2", "2"]}
-    r = c.post("/batches/1/reports", data=bad, follow_redirects=True)
-    page = r.get_data(as_text=True)
-    assert "退回换报" in page
-    after = store.get_batch(1)["reports"]
-    assert [(x["report_no"], x["counts"]) for x in after] == \
-           [(x["report_no"], x["counts"]) for x in before]
-    log = store.audit_log(1)
-    assert any(a["action"] == "reject_report" for a in log)
-
-
-def test_valid_insert_and_pass_mismatch(client):
-    c, appmod = client
-    r = c.post("/batches", data={
-        "name": "C", "type_name": names, "new_order": "0,1,2,3"})
-    assert r.status_code == 302
-    good = {"report_no": "X1", "raw_order": "3,1,2,0", "pass_count": "2",
-            "count": ["0", "5", "1", "2"]}
-    assert c.post("/batches/1/reports", data=good, follow_redirects=True).status_code == 200
-    mismatch = {"report_no": "X2", "raw_order": "2,1,0,3", "pass_count": "3",
-                "count": ["0", "3", "5", "0"]}
-    page = c.post("/batches/1/reports", data=mismatch, follow_redirects=True).get_data(as_text=True)
-    assert "退回换报" in page and "X1" in page
-    assert [x["report_no"] for x in store.get_batch(1)["reports"]] == ["X1"]
-
-
-def test_new_batch_validation_and_max_six_types(client):
-    c, appmod = client
-    r = c.post("/batches", data={"name": "D", "type_name": [f"T{i}" for i in range(7)]})
+def test_invalid_list_save_keeps_original(client):
+    seed_via_web(client)
+    before = client.get("/supply/ZG-P2000/csv").get_data(as_text=True)
+    # 整份更换为非法清单（原批成了子批）
+    r = client.post("/lists/ZG-P2000",
+                    data={"rows": "ZG-P2000,ZG-P2000-X\nZG-P2000-X,ZG-P2000"})
     assert r.status_code == 400
     page = r.get_data(as_text=True)
-    assert "至多 6 类" in page or "1..6" in page
-    r2 = c.post("/batches", data={"name": "E", "type_name": ["同", "同"]})
-    assert r2.status_code == 400
+    assert "沿用原清单" in page and "不能作为子批" in page
+    # 原清单与供数结果不变
+    assert client.get("/supply/ZG-P2000/csv").get_data(as_text=True) == before
+    detail = client.get("/lists/ZG-P2000").get_data(as_text=True)
+    assert "ZG-P2000-Y2" in detail          # 旧行还在
+    assert "reject_list" in detail          # 留痕可见
 
 
-def test_import_rolls_back_on_conflict(client):
-    c, appmod = client
-    bad = {"name": "Z", "type_names": names, "new_order": [0, 1, 2, 3],
-           "reports": [
-               {"report_no": "R1", "order": [0, 1, 2, 3], "counts": [1, 1, 1, 1], "pass_count": 2},
-               {"report_no": "R2", "order": [0, 1, 2, 3], "counts": [1, 1, 1, 1], "pass_count": 3},
-           ]}
-    r = load(c, appmod, bad)
+def test_list_replace_whole_and_delete(client):
+    seed_via_web(client)
+    r = client.post("/lists/ZG-P2000", data={"rows": "ZG-P2000,ZG-P2000-X"})
     assert r.status_code == 302
-    page = c.get("/").get_data(as_text=True)
-    assert "导入" in page or "冲突" in page
-    assert store.list_batches() == []
-
-
-def test_sample_route_loads_and_survives_reset(client):
-    c, appmod = client
-    r = c.post("/samples/batch_unique.json")
+    assert store.get_list("ZG-P2000") == [("ZG-P2000", "ZG-P2000-X")]
+    # 新清单下只剩 X 一个子批：60≠100 → 拆分核不上，拆分前一行供数
+    page = client.get("/supply/ZG-P2000").get_data(as_text=True)
+    assert "拆分核不上" in page
+    assert "总件数对不上：上级 100 ≠ 子批合计 60" in page
+    r = client.post("/lists/ZG-P2000/delete")
     assert r.status_code == 302
-    assert store.list_batches()[0]["name"].startswith("样例A")
-    r2 = c.post("/samples/batch_ambiguous.json")
-    assert r2.status_code == 302
-    assert len(store.list_batches()) == 2
-    assert store.analyze_batch(2)["status"] == "ambiguous"
+    assert store.get_list("ZG-P2000") == []
+    # 删清单后按未拆箱处理：原批自己供数
+    page = client.get("/supply/ZG-P2000").get_data(as_text=True)
+    assert "未登记拆箱清单" in page and "无下级拆分" in page
 
 
-def test_empty_batch_page_and_health(client):
-    c, appmod = client
-    c.post("/batches", data={"name": "E", "type_name": ["A", "B"]})
-    page = c.get("/batches/1").get_data(as_text=True)
-    assert "还没有报表" in page
-    assert c.get("/healthz").get_json() == {"ok": True}
+def test_report_validation_and_replace(client):
+    r = client.post("/reports", data={"batch_no": "B1", "total": 10, "pass_count": 11},
+                    follow_redirects=True)
+    assert "全过件数不能大于总件数" in r.get_data(as_text=True)
+    assert store.list_reports() == []
+    client.post("/reports", data={"batch_no": "B1", "total": 10, "pass_count": 4})
+    client.post("/reports", data={"batch_no": "B1", "total": 12, "pass_count": 6})
+    reps = store.list_reports()
+    assert len(reps) == 1 and reps[0]["total"] == 12 and reps[0]["pass_count"] == 6
+
+
+def test_samples_load_and_query(client):
+    assert client.post("/samples/tree_ok.json").status_code == 302
+    page = client.get("/supply/ZG-P1000").get_data(as_text=True)
+    for no in ("ZG-P1000-A1", "ZG-P1000-A2", "ZG-P1000-B"):
+        assert no in page
+    assert "拆分核不上" not in page
+
+    assert client.post("/samples/tree_partial.json").status_code == 302
+    page = client.get("/supply/ZG-P2000").get_data(as_text=True)
+    assert "缺报子批：ZG-P2000-Y2" in page
+
+    assert client.post("/samples/tree_mismatch.json").status_code == 302
+    page = client.get("/supply/ZG-P3000").get_data(as_text=True)
+    assert "总件数对不上：上级 100 ≠ 子批合计 95" in page
+    # 全过件数核上了，不应出现
+    assert "全过件数对不上" not in page
+
+
+def test_index_lists_and_health(client):
+    seed_via_web(client)
+    page = client.get("/").get_data(as_text=True)
+    assert "ZG-P2000" in page
+    assert client.get("/healthz").get_json() == {"ok": True}
+    audit = client.get("/audit").get_data(as_text=True)
+    assert "save_list" in audit and "save_report" in audit

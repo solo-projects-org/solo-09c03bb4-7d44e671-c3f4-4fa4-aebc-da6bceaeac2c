@@ -1,0 +1,17 @@
+{
+  "name": "样例A · 全部核上（供到最细子批）",
+  "root": "ZG-P1000",
+  "rows": [
+    ["ZG-P1000", "ZG-P1000-A"],
+    ["ZG-P1000", "ZG-P1000-B"],
+    ["ZG-P1000-A", "ZG-P1000-A1"],
+    ["ZG-P1000-A", "ZG-P1000-A2"]
+  ],
+  "reports": [
+    {"batch_no": "ZG-P1000", "total": 100, "pass_count": 60},
+    {"batch_no": "ZG-P1000-A", "total": 60, "pass_count": 36},
+    {"batch_no": "ZG-P1000-B", "total": 40, "pass_count": 24},
+    {"batch_no": "ZG-P1000-A1", "total": 30, "pass_count": 18},
+    {"batch_no": "ZG-P1000-A2", "total": 30, "pass_count": 18}
+  ]
+}

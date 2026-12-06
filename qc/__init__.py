@@ -1,1 +1,1 @@
-"""Foundry QC legacy-report attribution unification."""
+"""铸件拆箱重编批号 · 质检报表供数统合。"""

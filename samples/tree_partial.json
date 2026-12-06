@@ -1,0 +1,20 @@
+{
+  "name": "样例B · 一支缺报（其余分支照常细分）",
+  "root": "ZG-P2000",
+  "rows": [
+    ["ZG-P2000", "ZG-P2000-X"],
+    ["ZG-P2000", "ZG-P2000-Y"],
+    ["ZG-P2000-X", "ZG-P2000-X1"],
+    ["ZG-P2000-X", "ZG-P2000-X2"],
+    ["ZG-P2000-Y", "ZG-P2000-Y1"],
+    ["ZG-P2000-Y", "ZG-P2000-Y2"]
+  ],
+  "reports": [
+    {"batch_no": "ZG-P2000", "total": 100, "pass_count": 80},
+    {"batch_no": "ZG-P2000-X", "total": 60, "pass_count": 48},
+    {"batch_no": "ZG-P2000-Y", "total": 40, "pass_count": 32},
+    {"batch_no": "ZG-P2000-X1", "total": 30, "pass_count": 24},
+    {"batch_no": "ZG-P2000-X2", "total": 30, "pass_count": 24},
+    {"batch_no": "ZG-P2000-Y1", "total": 10, "pass_count": 8}
+  ]
+}

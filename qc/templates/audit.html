@@ -1,19 +1,22 @@
 {% extends "base.html" %}
+{% block title %}操作留痕{% endblock %}
 {% block content %}
-<h1>操作留痕</h1>
-<table class="grid">
-  <thead><tr><th>时间</th><th>批次</th><th>动作</th><th>报表</th><th>详情</th></tr></thead>
-  <tbody>
-  {% for a in rows %}
+<div class="panel">
+  <h1>操作留痕</h1>
+  {% if rows %}
+  <table class="grid">
+    <tr><th>时间</th><th>动作</th><th>对象</th><th>内容</th></tr>
+    {% for a in rows %}
     <tr>
       <td class="muted">{{ a.created_at }}</td>
-      <td>{% if a.batch_id %}<a href="{{ url_for('batch_detail', batch_id=a.batch_id) }}">#{{ a.batch_id }}</a>{% else %}—{% endif %}</td>
       <td>{{ a.action }}</td>
-      <td>{{ a.report_no or '—' }}</td>
-      <td class="mono">{{ a.detail | tojson }}</td>
+      <td class="mono">{{ a.subject }}</td>
+      <td class="mono">{{ a.detail | jsondump }}</td>
     </tr>
-  {% endfor %}
-  {% if not rows %}<tr><td colspan="5" class="muted">暂无记录</td></tr>{% endif %}
-  </tbody>
-</table>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">暂无记录。</p>
+  {% endif %}
+</div>
 {% endblock %}

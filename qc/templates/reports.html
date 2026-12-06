@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}报表管理{% endblock %}
+{% block content %}
+<div class="panel">
+  <h2>录入 / 整份换报</h2>
+  <form class="inline" method="post" action="{{ url_for('save_report') }}">
+    <label>批次号 <input type="text" name="batch_no" required placeholder="如 ZG-P1000-A1"></label>
+    <label>总件数 <input type="number" name="total" min="0" required></label>
+    <label>全过件数 <input type="number" name="pass_count" min="0" required></label>
+    <button type="submit">保存报表</button>
+  </form>
+  <p class="hint">同一批次号再次保存即整份换报；提交生效后，新查询与下载即按新档出数。</p>
+</div>
+
+<div class="panel">
+  <h2>现行报表（{{ reports|length }} 份）</h2>
+  {% if reports %}
+  <table class="grid">
+    <tr><th>批次号</th><th class="num">总件数</th><th class="num">全过件数</th><th>更新时间</th><th></th></tr>
+    {% for r in reports %}
+    <tr>
+      <td class="mono">{{ r.batch_no }}</td>
+      <td class="num">{{ r.total }}</td>
+      <td class="num">{{ r.pass_count }}</td>
+      <td class="muted">{{ r.updated_at }}</td>
+      <td>
+        <form method="post" action="{{ url_for('delete_report', batch_no=r.batch_no) }}"
+              onsubmit="return confirm('确定删除报表 {{ r.batch_no }}？')">
+          <button type="submit" class="danger small">删档</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">还没有报表。</p>
+  {% endif %}
+</div>
+{% endblock %}

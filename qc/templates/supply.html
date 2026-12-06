@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}供数 · {{ result.root }}{% endblock %}
+{% block content %}
+<div class="panel">
+  <h1>原批 <span class="mono">{{ result.root }}</span> · 供数结果</h1>
+  <p class="muted">
+    {% if result.has_list %}
+    拆箱清单 {{ result.list_size }} 行，更新于 {{ result.list_updated_at }}；
+    {% else %}
+    未登记拆箱清单，按未拆箱处理；
+    {% endif %}
+    本次取数使用同一时点已提交的清单与报表。
+  </p>
+
+  {% if result.status == "pending" %}
+  <p><span class="badge warn">待补</span>
+     原批尚无现行质检报表，请先到「<a href="{{ url_for('reports_page') }}">报表管理</a>」补录。</p>
+  {% else %}
+  <table class="grid">
+    <tr><th>供数批号</th><th class="num">总件数</th><th class="num">全过件数</th><th>核对说明</th></tr>
+    {% for r in result.rows %}
+    <tr>
+      <td class="mono">{{ r.batch_no }}</td>
+      <td class="num">{{ r.total }}</td>
+      <td class="num">{{ r.pass_count }}</td>
+      <td>
+        {% if r.stop == "leaf" %}
+        <span class="muted">无下级拆分</span>
+        {% else %}
+        <span class="badge err">拆分核不上</span> {{ note(r) }}
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    <tr class="total">
+      <td>合计</td>
+      <td class="num">{{ result.total }}</td>
+      <td class="num">{{ result.pass_count }}</td>
+      <td class="muted">恒等于原批报表两项件数，数仓加总不重复计数</td>
+    </tr>
+  </table>
+  {% endif %}
+
+  <p>
+    <a class="button" href="{{ url_for('supply_csv', root=result.root) }}">下载 CSV</a>
+    <a class="button ghost" href="{{ url_for('list_detail', root=result.root) }}">查看清单</a>
+    <a class="button ghost" href="{{ url_for('index') }}">查其他原批</a>
+  </p>
+</div>
+{% endblock %}

@@ -1,48 +1,81 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>批次列表</h1>
+<div class="panel">
+  <h2>供数查询</h2>
+  <form class="inline" method="post" action="{{ url_for('query') }}">
+    <label>原批号
+      <input type="text" name="root" required placeholder="如 ZG-P1000">
+    </label>
+    <button type="submit">查供数</button>
+  </form>
+  <p class="hint">从原批沿拆箱清单向下核对，给出不重复计数的供数批号与两项件数，可下载 CSV。</p>
+</div>
 
-{% if batches %}
-<table class="grid">
-  <thead>
-    <tr><th>#</th><th>批次</th><th>缺陷类别</th><th>报表数</th><th>更新</th></tr>
-  </thead>
-  <tbody>
-  {% for b in batches %}
-    <tr>
-      <td>{{ b.id }}</td>
-      <td><a href="{{ url_for('batch_detail', batch_id=b.id) }}">{{ b.name }}</a></td>
-      <td>{{ b.type_names | join('、') }}</td>
-      <td class="num">{{ b.report_count }}</td>
-      <td class="muted">{{ b.updated_at }}</td>
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-{% else %}
-<p class="muted">还没有批次。可以先
-  <a href="{{ url_for('new_batch') }}">新建一个批次</a>，或者载入下方的样例。</p>
-{% endif %}
+<div class="split">
+  <div class="panel">
+    <h2>拆箱清单</h2>
+    {% if lists %}
+    <table class="grid">
+      <tr><th>原批号</th><th class="num">行数</th><th>更新时间</th><th></th></tr>
+      {% for l in lists %}
+      <tr>
+        <td class="mono">{{ l.root }}</td>
+        <td class="num">{{ l.rows }}</td>
+        <td class="muted">{{ l.updated_at }}</td>
+        <td>
+          <a href="{{ url_for('list_detail', root=l.root) }}">清单</a> ·
+          <a href="{{ url_for('supply_page', root=l.root) }}">供数</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% else %}
+    <p class="muted">还没有登记的拆箱清单。</p>
+    {% endif %}
+    <h4>登记新清单</h4>
+    <form method="post" action="{{ url_for('create_list') }}" class="form">
+      <div class="field">
+        <label>原批号</label>
+        <input type="text" name="root" required placeholder="如 ZG-P1000">
+      </div>
+      <div class="field">
+        <label>清单行（每行：上级批次号,子批批次号；# 开头为注释）</label>
+        <textarea name="rows" rows="5"
+          placeholder="ZG-P1000,ZG-P1000-A&#10;ZG-P1000,ZG-P1000-B"></textarea>
+      </div>
+      <button type="submit">校验并保存</button>
+    </form>
+    <p class="hint">清单须从原批连成一棵树；整份保存，保存失败时沿用原清单。</p>
+  </div>
 
-<section class="panel">
-  <h2>载入样例</h2>
-  <p class="muted">每个按钮把 <code>samples/</code> 中的整份批次一次性导入（等价于「整份换报」）。
-    JSON 也可从任意批次导出后粘贴。</p>
-  <div class="inline">
+  <div class="panel">
+    <h2>现行质检报表</h2>
+    {% if reports %}
+    <table class="grid">
+      <tr><th>批次号</th><th class="num">总件数</th><th class="num">全过件数</th></tr>
+      {% for r in reports[:12] %}
+      <tr>
+        <td class="mono">{{ r.batch_no }}</td>
+        <td class="num">{{ r.total }}</td>
+        <td class="num">{{ r.pass_count }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% if reports|length > 12 %}
+    <p class="muted">共 {{ reports|length }} 份，其余见「报表管理」。</p>
+    {% endif %}
+    {% else %}
+    <p class="muted">还没有报表。</p>
+    {% endif %}
+    <p><a class="button ghost" href="{{ url_for('reports_page') }}">录入 / 换报 / 删档</a></p>
+    {% if samples %}
+    <h4>样例</h4>
     {% for s in samples %}
-    <form method="post" action="{{ url_for('load_sample', name=s.file) }}" class="inline">
-      <span>{{ s.name }} <span class="muted">（{{ s.file }}）</span></span>
-      <button type="submit">载入</button>
+    <form method="post" action="{{ url_for('load_sample', name=s.file) }}" style="display:inline">
+      <button type="submit" class="small">载入 {{ s.name }}</button>
     </form>
     {% endfor %}
+    {% endif %}
   </div>
-</section>
-
-<section class="panel">
-  <h2>粘贴整份 JSON</h2>
-  <form method="post" action="{{ url_for('import_json') }}">
-    <textarea name="payload" rows="8" spellcheck="false" placeholder='{"name":"…","type_names":["…"],"new_order":[0,1],"reports":[…]}'></textarea>
-    <button type="submit">导入为整份批次</button>
-  </form>
-</section>
+</div>
 {% endblock %}

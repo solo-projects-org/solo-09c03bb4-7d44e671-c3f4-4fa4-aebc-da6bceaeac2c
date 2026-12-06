@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}铸件缺陷归因统合{% endblock %}</title>
+  <title>{% block title %}铸件拆箱 · 质检报表供数{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="{{ url_for('index') }}">铸件质检 · 历史报表归因统合</a>
+  <a class="brand" href="{{ url_for('index') }}">铸件拆箱 · 质检报表供数</a>
   <nav>
-    <a href="{{ url_for('index') }}">批次</a>
-    <a href="{{ url_for('new_batch') }}">新建批次</a>
+    <a href="{{ url_for('index') }}">供数查询</a>
+    <a href="{{ url_for('reports_page') }}">报表管理</a>
     <a href="{{ url_for('audit_page') }}">操作留痕</a>
   </nav>
 </header>
@@ -28,7 +28,8 @@
   {% block content %}{% endblock %}
 </main>
 <footer>
-  <p>规则：每件只归入其缺陷组合中排在最前的缺陷；整批报表须由同一份非负整数组合件数复算。</p>
+  <p>供数规则：直属子批都有报表、且总件数与全过件数两项合计都等于上级，才继续向下细分；
+     核不上的拆分由拆分前的那一行供数，其余分支照常细分；原批缺报时只显示待补。</p>
 </footer>
 </body>
 </html>

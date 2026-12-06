@@ -1,0 +1,17 @@
+{
+  "name": "样例C · 总件数对不上（拆分前一行供数）",
+  "root": "ZG-P3000",
+  "rows": [
+    ["ZG-P3000", "ZG-P3000-M"],
+    ["ZG-P3000", "ZG-P3000-N"],
+    ["ZG-P3000-M", "ZG-P3000-M1"],
+    ["ZG-P3000-M", "ZG-P3000-M2"]
+  ],
+  "reports": [
+    {"batch_no": "ZG-P3000", "total": 100, "pass_count": 80},
+    {"batch_no": "ZG-P3000-M", "total": 50, "pass_count": 40},
+    {"batch_no": "ZG-P3000-N", "total": 45, "pass_count": 40},
+    {"batch_no": "ZG-P3000-M1", "total": 25, "pass_count": 20},
+    {"batch_no": "ZG-P3000-M2", "total": 25, "pass_count": 20}
+  ]
+}

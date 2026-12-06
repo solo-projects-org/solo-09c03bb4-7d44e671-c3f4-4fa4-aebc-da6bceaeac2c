@@ -1,12 +1,13 @@
-"""Flask web UI for unified legacy-report defect attribution."""
+"""Flask 网页：拆箱清单登记、质检报表管理、供数查询与 CSV 下载。"""
 
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import json
 import os
+import re
+from urllib.parse import quote
 
 from flask import (
     Flask,
@@ -30,68 +31,13 @@ app.config["SECRET_KEY"] = os.environ.get("QC_SECRET_KEY", "qc-dev-key-change-me
 app.config["JSON_AS_ASCII"] = False
 app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
 
+SAMPLE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "samples")
+
 
 @app.before_request
 def _ensure_db():
     if not store._schema_ready:
         store.init_db()
-
-
-def _parse_int(raw, field, minimum=0, maximum=None):
-    try:
-        v = int(str(raw).strip())
-    except (TypeError, ValueError):
-        raise ValueError(f"{field}必须是非负整数")
-    if v < minimum or (maximum is not None and v > maximum):
-        raise ValueError(f"{field}超出允许范围")
-    return v
-
-
-def _parse_order(raw, n):
-    raw = (raw or "").strip()
-    if not raw:
-        return list(range(n))
-    try:
-        order = [int(x) for x in raw.replace("，", ",").replace(" ", ",").split(",") if x]
-    except ValueError:
-        raise ValueError("归因顺序须为逗号分隔的类别序号")
-    return list(engine.validate_order(order, n))
-
-
-# --------------------------------------------------------------------------
-# pages
-# --------------------------------------------------------------------------
-
-@app.get("/")
-def index():
-    batches = store.list_batches()
-    return render_template("index.html", batches=batches, samples=_samples())
-
-
-@app.post("/batches")
-def create_batch():
-    names = [x for x in request.form.getlist("type_name") if x.strip()]
-    pass_count = request.form.get("pass_count", "0")  # only used to prefill first report
-    try:
-        n = len(names)
-        order = _parse_order(request.form.get("new_order", ""), n)
-        batch_id = store.create_batch(request.form.get("name", ""), names, order)
-        flash("批次已创建。逐张录入报表，系统会即时校验可复算性。", "ok")
-        return redirect(url_for("batch_detail", batch_id=batch_id))
-    except (ValueError, TypeError) as exc:
-        flash(str(exc), "err")
-        shown = request.form.getlist("type_name")
-        shown += [""] * (engine.MAX_TYPES - len(shown))
-        return render_template(
-            "new_batch.html",
-            names=shown[: engine.MAX_TYPES],
-            pass_count=pass_count,
-            new_order=request.form.get("new_order", ""),
-            max_types=engine.MAX_TYPES,
-        ), 400
-
-
-SAMPLE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "samples")
 
 
 def _samples() -> list[dict]:
@@ -101,9 +47,207 @@ def _samples() -> list[dict]:
             if fn.endswith(".json"):
                 with open(os.path.join(SAMPLE_DIR, fn), encoding="utf-8") as fh:
                     data = json.load(fh)
-                out.append({"file": fn, "name": data.get("name", fn), "payload": data})
+                out.append({"file": fn, "name": data.get("name", fn)})
     return out
 
+
+def parse_rows_text(text: str) -> list[list[str]]:
+    """把文本框内容解析成 [[上级, 子批], ...]；空行与 # 注释行忽略。"""
+    rows = []
+    for lineno, raw in enumerate((text or "").splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p for p in re.split(r"[,，、\s]+", line) if p]
+        if len(parts) != 2:
+            raise ValueError(f"第 {lineno} 行须为「上级批次号,子批批次号」两个值")
+        rows.append(parts)
+    return rows
+
+
+def rows_to_text(rows) -> str:
+    return "\n".join(f"{p},{c}" for p, c in rows)
+
+
+def _note(row) -> str:
+    """供数行的核对说明（网页与 CSV 共用）。"""
+    if row.stop == "leaf":
+        return "无下级拆分"
+    parts = []
+    if row.missing:
+        parts.append("缺报子批：" + "、".join(row.missing))
+    for m in row.mismatches:
+        parts.append(f"{m['item']}对不上：上级 {m['parent']} ≠ 子批合计 {m['children']}")
+    return "；".join(parts)
+
+
+app.jinja_env.globals["note"] = _note
+
+
+@app.template_filter("jsondump")
+def jsondump(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+# --------------------------------------------------------------------------
+# 页面
+# --------------------------------------------------------------------------
+
+@app.get("/")
+def index():
+    return render_template(
+        "index.html",
+        lists=store.list_lists(),
+        reports=store.list_reports(),
+        samples=_samples(),
+    )
+
+
+@app.post("/query")
+def query():
+    root = (request.form.get("root") or "").strip()
+    if not root:
+        flash("请输入原批号。", "err")
+        return redirect(url_for("index"))
+    return redirect(url_for("supply_page", root=root))
+
+
+@app.get("/supply/<path:root>")
+def supply_page(root):
+    try:
+        result = store.fetch_supply(root)
+    except ValueError as exc:
+        flash(str(exc), "err")
+        return redirect(url_for("index"))
+    return render_template("supply.html", result=result)
+
+
+@app.get("/supply/<path:root>/csv")
+def supply_csv(root):
+    try:
+        result = store.fetch_supply(root)   # 与查询页同一套快照读取
+    except ValueError as exc:
+        abort(400, description=str(exc))
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["原批号", "供数批号", "总件数", "全过件数", "核对说明"])
+    if result["status"] == "pending":
+        w.writerow([result["root"], "待补", "", "", "原批尚无现行质检报表"])
+    else:
+        for r in result["rows"]:
+            w.writerow([result["root"], r.batch_no, r.total, r.pass_count, _note(r)])
+        w.writerow([result["root"], "合计", result["total"], result["pass_count"], ""])
+    payload = "\ufeff" + buf.getvalue()  # BOM，Excel 直接打开不乱码
+    fname = quote(f"supply_{result['root']}.csv", safe="")
+    return Response(
+        payload,
+        mimetype="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{fname}",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+# --------------------------------------------------------------------------
+# 拆箱清单
+# --------------------------------------------------------------------------
+
+@app.get("/lists/<path:root>")
+def list_detail(root):
+    rows = store.get_list(root)
+    return render_template(
+        "list_detail.html",
+        root=root,
+        rows=rows,
+        rows_text=rows_to_text(rows),
+        meta=store.list_meta(root),
+        audit=store.audit_log(subject=root, limit=20),
+    )
+
+
+@app.post("/lists")
+def create_list():
+    root = (request.form.get("root") or "").strip()
+    return _save_list_view(root, request.form.get("rows", ""), is_new=True)
+
+
+@app.post("/lists/<path:root>")
+def replace_list(root):
+    return _save_list_view(root, request.form.get("rows", ""), is_new=False)
+
+
+def _save_list_view(root, rows_text, is_new):
+    try:
+        rows = parse_rows_text(rows_text)
+    except ValueError as exc:
+        return _list_save_failed(root, rows_text, str(exc))
+    result = store.save_list(root, rows)
+    if not result["saved"]:
+        return _list_save_failed(root, rows_text, result["error"])
+    verb = "登记" if is_new else "整份更换"
+    flash(f"清单{verb}成功：{result['rows']} 行，从原批 {root.strip()} 连成一棵树。", "ok")
+    return redirect(url_for("list_detail", root=root.strip()))
+
+
+def _list_save_failed(root, rows_text, error):
+    flash(f"清单未通过校验，已沿用原清单。原因：{error}", "err")
+    current = store.get_list(root) if root else []
+    return render_template(
+        "list_detail.html",
+        root=root,
+        rows=current,
+        rows_text=rows_text,
+        meta=store.list_meta(root) if root else None,
+        audit=store.audit_log(subject=root, limit=20) if root else [],
+    ), 400
+
+
+@app.post("/lists/<path:root>/delete")
+def delete_list(root):
+    if store.delete_list(root):
+        flash(f"已删除原批 {root} 的拆箱清单。", "ok")
+    else:
+        flash(f"原批 {root} 没有已登记的清单。", "err")
+    return redirect(url_for("index"))
+
+
+# --------------------------------------------------------------------------
+# 质检报表
+# --------------------------------------------------------------------------
+
+@app.get("/reports")
+def reports_page():
+    return render_template("reports.html", reports=store.list_reports())
+
+
+@app.post("/reports")
+def save_report():
+    try:
+        store.save_report(
+            request.form.get("batch_no", ""),
+            request.form.get("total", ""),
+            request.form.get("pass_count", ""),
+        )
+        flash(f"报表已保存：{(request.form.get('batch_no') or '').strip()}，"
+              "新查询与下载即按新档出数。", "ok")
+    except ValueError as exc:
+        flash(str(exc), "err")
+    return redirect(url_for("reports_page"))
+
+
+@app.post("/reports/<path:batch_no>/delete")
+def delete_report(batch_no):
+    if store.delete_report(batch_no):
+        flash(f"已删除报表 {batch_no}，新查询与下载即按新档出数。", "ok")
+    else:
+        flash(f"报表 {batch_no} 不存在。", "err")
+    return redirect(url_for("reports_page"))
+
+
+# --------------------------------------------------------------------------
+# 样例 / 留痕 / 健康检查
+# --------------------------------------------------------------------------
 
 @app.post("/samples/<name>")
 def load_sample(name):
@@ -114,155 +258,9 @@ def load_sample(name):
     try:
         with open(path, encoding="utf-8") as fh:
             payload = json.load(fh)
-        batch_id = store.import_batch(payload)
+        root = store.import_bundle(payload)
         flash(f"样例已载入：{payload.get('name', safe)}", "ok")
-        return redirect(url_for("batch_detail", batch_id=batch_id))
-    except ValueError as exc:
-        flash(str(exc), "err")
-        return redirect(url_for("index"))
-
-
-@app.get("/batches/new")
-def new_batch():
-    return render_template(
-        "new_batch.html",
-        names=["", "", "", "", "", ""],
-        pass_count="0",
-        new_order="",
-        max_types=engine.MAX_TYPES,
-    )
-
-
-@app.get("/batches/<int:batch_id>")
-def batch_detail(batch_id):
-    batch = store.get_batch(batch_id)
-    if batch is None:
-        abort(404)
-    analysis = store.analyze_batch(batch_id)
-    return render_template(
-        "batch.html",
-        batch=batch,
-        analysis=analysis,
-        audit=store.audit_log(batch_id, limit=40),
-        max_types=engine.MAX_TYPES,
-        n=len(batch["type_names"]),
-    )
-
-
-@app.post("/batches/<int:batch_id>/reports")
-def save_report(batch_id):
-    batch = store.get_batch(batch_id)
-    if batch is None:
-        abort(404)
-    n = len(batch["type_names"])
-    try:
-        order = _parse_order(request.form.get("raw_order", ""), n)
-        counts = [_parse_int(v, "首因件数", 0, engine.MAX_COUNT)
-                  for v in request.form.getlist("count")]
-        pass_count = _parse_int(request.form.get("pass_count", "0"), "全过件数", 0, engine.MAX_COUNT)
-        result = store.upsert_report(
-            batch_id, request.form.get("report_no", ""), order, counts, pass_count
-        )
-        report_no = request.form.get("report_no", "").strip()
-        if result["accepted"]:
-            flash(f"报表已保存：{report_no}", "ok")
-        else:
-            detail = "、".join(result["conflict_reports"])
-            flash(result["message"] + (f" 冲突报表：{detail}" if detail else ""), "err")
-    except ValueError as exc:
-        flash(str(exc), "err")
-    return redirect(url_for("batch_detail", batch_id=batch_id))
-
-
-@app.post("/batches/<int:batch_id>/reports/<report_no>/delete")
-def remove_report(batch_id, report_no):
-    store.delete_report(batch_id, report_no)
-    flash(f"已删除报表 {report_no}", "ok")
-    return redirect(url_for("batch_detail", batch_id=batch_id))
-
-
-@app.post("/batches/<int:batch_id>/reorder")
-def reorder(batch_id):
-    batch = store.get_batch(batch_id)
-    if batch is None:
-        abort(404)
-    n = len(batch["type_names"])
-    try:
-        raw = [x for x in request.form.getlist("ord") if str(x).strip()]
-        order = list(engine.validate_order([int(x) for x in raw], n))
-        store.set_new_order(batch_id, order)
-        flash("归因顺序已更新。", "ok")
-    except (ValueError, TypeError) as exc:
-        flash(str(exc), "err")
-    return redirect(url_for("batch_detail", batch_id=batch_id))
-
-
-@app.post("/batches/<int:batch_id>/rename")
-def rename(batch_id):
-    try:
-        store.rename_batch(batch_id, request.form.get("name", ""))
-        flash("批次名称已更新。", "ok")
-    except ValueError as exc:
-        flash(str(exc), "err")
-    return redirect(url_for("batch_detail", batch_id=batch_id))
-
-
-@app.post("/batches/<int:batch_id>/delete")
-def remove_batch(batch_id):
-    store.delete_batch(batch_id)
-    flash("批次已删除。", "ok")
-    return redirect(url_for("index"))
-
-
-@app.get("/batches/<int:batch_id>/csv")
-def export_csv(batch_id):
-    batch = store.get_batch(batch_id)
-    if batch is None:
-        abort(404)
-    analysis = store.analyze_batch(batch_id)
-    if analysis["status"] != "unique":
-        abort(409, description="当前批次不能由唯一的新表复算，不提供 CSV。"
-                              "请回到批次页查看两张新表及各自的组合分布。")
-    if request.args.get("token") != csv_token(analysis):
-        abort(409, description="分析结果已变化，请刷新批次页后重新下载。")
-    names = batch["type_names"]
-    order = analysis["new_order"]
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow(["归因名次", "缺陷类别", "首因件数"])
-    for rank, i in enumerate(order, start=1):
-        w.writerow([rank, names[i], analysis["new_counts"][i]])
-    w.writerow(["", "全过件数", analysis["pass_count"]])
-    w.writerow(["", "合计件数", analysis["pass_count"] + sum(analysis["new_counts"])])
-    payload = "\ufeff" + buf.getvalue()  # BOM so Excel opens UTF-8 correctly
-    return Response(
-        payload,
-        mimetype="text/csv; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="batch_{batch_id}_unified.csv"',
-            "Cache-Control": "no-store",
-        },
-    )
-
-
-@app.get("/batches/<int:batch_id>/export.json")
-def export_json(batch_id):
-    payload = store.export_batch(batch_id)
-    return Response(
-        json.dumps(payload, ensure_ascii=False, indent=2),
-        mimetype="application/json",
-        headers={"Content-Disposition": f'attachment; filename="batch_{batch_id}.json"'},
-    )
-
-
-@app.post("/import")
-def import_json():
-    raw = request.form.get("payload", "")
-    try:
-        payload = json.loads(raw)
-        batch_id = store.import_batch(payload)
-        flash("批次已导入。", "ok")
-        return redirect(url_for("batch_detail", batch_id=batch_id))
+        return redirect(url_for("supply_page", root=root))
     except ValueError as exc:
         flash(str(exc), "err")
         return redirect(url_for("index"))
@@ -277,23 +275,6 @@ def audit_page():
 def healthz():
     store.init_db()
     return {"ok": True}
-
-
-def csv_token(analysis) -> str:
-    """Short content hash binding a download to the analysis just shown."""
-    basis = json.dumps(
-        [analysis["new_order"], analysis["new_counts"], analysis["pass_count"]],
-        sort_keys=True,
-    )
-    return hashlib.sha256(basis.encode()).hexdigest()[:16]
-
-
-app.jinja_env.globals["csv_token"] = csv_token
-
-
-@app.errorhandler(409)
-def conflict_page(err):
-    return render_template("conflict.html", message=getattr(err, "description", "冲突")), 409
 
 
 if __name__ == "__main__":

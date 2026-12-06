@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}清单 · {{ root }}{% endblock %}
+{% block content %}
+<div class="panel">
+  <h1>原批 <span class="mono">{{ root }}</span> · 拆箱清单</h1>
+  {% if meta %}
+  <p class="muted">登记于 {{ meta.created_at }}，最近更新 {{ meta.updated_at }}。</p>
+  {% else %}
+  <p><span class="badge warn">未登记</span> 该原批还没有拆箱清单，下面保存即为登记。</p>
+  {% endif %}
+
+  {% if rows %}
+  <table class="grid narrow">
+    <tr><th>#</th><th>上级批次号</th><th>子批批次号</th></tr>
+    {% for p, c in rows %}
+    <tr><td class="num">{{ loop.index }}</td><td class="mono">{{ p }}</td><td class="mono">{{ c }}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">当前没有清单行。</p>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2>整份{{ "更换" if meta else "登记" }}清单</h2>
+  <form method="post" action="{{ url_for('replace_list', root=root) }}" class="form">
+    <div class="field">
+      <label>清单行（每行：上级批次号,子批批次号；空清单表示未拆箱；# 开头为注释）</label>
+      <textarea name="rows" rows="8">{{ rows_text }}</textarea>
+    </div>
+    <button type="submit">校验并整份保存</button>
+    {% if meta %}
+    <button type="submit" form="del-list" class="danger"
+            onclick="return confirm('确定删除原批 {{ root }} 的整份清单？')">删除清单</button>
+    {% endif %}
+  </form>
+  {% if meta %}
+  <form id="del-list" method="post" action="{{ url_for('delete_list', root=root) }}"></form>
+  {% endif %}
+  <p class="hint">保存是整份替换：新清单须从原批连成一棵树，校验失败时沿用原清单，并记入操作留痕。</p>
+  <p><a href="{{ url_for('supply_page', root=root) }}">查看该原批供数结果 →</a></p>
+</div>
+
+{% if audit %}
+<div class="panel">
+  <h2>该原批的操作留痕</h2>
+  <table class="grid">
+    <tr><th>时间</th><th>动作</th><th>内容</th></tr>
+    {% for a in audit %}
+    <tr>
+      <td class="muted">{{ a.created_at }}</td>
+      <td>{{ a.action }}</td>
+      <td class="mono">{{ a.detail | jsondump }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endif %}
+{% endblock %}
