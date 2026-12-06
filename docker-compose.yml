@@ -1,0 +1,21 @@
+services:
+  qc-web:
+    build: .
+    image: foundry-qc-unify
+    ports:
+      - "${QC_PORT:-8050}:5000"
+    environment:
+      QC_DB_PATH: /data/qc.sqlite3
+      QC_SECRET_KEY: ${QC_SECRET_KEY:-change-me-before-real-use}
+    volumes:
+      - qc-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  qc-data:

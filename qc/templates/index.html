@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>批次列表</h1>
+
+{% if batches %}
+<table class="grid">
+  <thead>
+    <tr><th>#</th><th>批次</th><th>缺陷类别</th><th>报表数</th><th>更新</th></tr>
+  </thead>
+  <tbody>
+  {% for b in batches %}
+    <tr>
+      <td>{{ b.id }}</td>
+      <td><a href="{{ url_for('batch_detail', batch_id=b.id) }}">{{ b.name }}</a></td>
+      <td>{{ b.type_names | join('、') }}</td>
+      <td class="num">{{ b.report_count }}</td>
+      <td class="muted">{{ b.updated_at }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">还没有批次。可以先
+  <a href="{{ url_for('new_batch') }}">新建一个批次</a>，或者载入下方的样例。</p>
+{% endif %}
+
+<section class="panel">
+  <h2>载入样例</h2>
+  <p class="muted">每个按钮把 <code>samples/</code> 中的整份批次一次性导入（等价于「整份换报」）。
+    JSON 也可从任意批次导出后粘贴。</p>
+  <div class="inline">
+    {% for s in samples %}
+    <form method="post" action="{{ url_for('load_sample', name=s.file) }}" class="inline">
+      <span>{{ s.name }} <span class="muted">（{{ s.file }}）</span></span>
+      <button type="submit">载入</button>
+    </form>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="panel">
+  <h2>粘贴整份 JSON</h2>
+  <form method="post" action="{{ url_for('import_json') }}">
+    <textarea name="payload" rows="8" spellcheck="false" placeholder='{"name":"…","type_names":["…"],"new_order":[0,1],"reports":[…]}'></textarea>
+    <button type="submit">导入为整份批次</button>
+  </form>
+</section>
+{% endblock %}

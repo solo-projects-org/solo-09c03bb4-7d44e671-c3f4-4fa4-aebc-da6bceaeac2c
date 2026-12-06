@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}不可导出 · 冲突{% endblock %}
+{% block content %}
+<h1>未生成 CSV</h1>
+<div class="panel">
+  <p class="badge err">{{ message }}</p>
+  <p>系统只在“所有相容的缺陷组合分布都得到同一张新表”时提供 CSV。
+    当前条件不满足，请回到批次页查看两张新表及各自的组合分布证据。</p>
+  <p><a class="button" href="{{ url_for('index') }}">返回批次列表</a></p>
+</div>
+{% endblock %}
